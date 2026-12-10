@@ -1,0 +1,2 @@
+import {createSudoku} from './sudoku.js';
+self.onmessage=event=>{try{let game;do{game=createSudoku(event.data.level,Math.random,attempt=>{if(attempt===1||attempt%5===0)self.postMessage({type:'progress',attempt});});}while(event.data.previous&&game.puzzle.every((value,index)=>value===event.data.previous[index]));self.postMessage({type:'ready',game});}catch(error){self.postMessage({type:'error',message:String(error)});}};
