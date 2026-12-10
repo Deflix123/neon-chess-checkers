@@ -1,10 +1,10 @@
 import {Chess} from './vendor/chess.js';
 import {initialBoard, copyBoard, legalTurns, applyStep, applyTurn, other} from './checkers.js';
-import {newSolitaire, draw as solDraw, move as solMove, won as solWon, clone as solClone, SUITS} from './solitaire.js';
+import {newSolitaire, draw as solDraw, move as solMove, won as solWon, clone as solClone, findHint as findSolHint, SUITS} from './solitaire.js';
 
 const $ = s => document.querySelector(s);
 const boardEl=$('#board');
-const state={game:'chess',level:'medium',human:'w',savedHuman:'w',puzzleIndex:0,solitaire:null,solSelected:null,undos:[],palette:'violet',style:'classic',chess:new Chess(),checkers:initialBoard(),turn:'w',selected:null,paths:null,stepIndex:0,taken:[],last:[],busy:false,over:false,serial:0,quiet:0,positions:new Map()};
+const state={game:'chess',level:'medium',human:'w',savedHuman:'w',puzzleIndex:0,puzzleLevel:1,puzzleTree:null,puzzleRemaining:1,pendingPuzzleReply:null,credited:false,kingQuiet:0,materialGroup:0,materialClock:0,domKey:'',domMoves:0,roadKey:'',roadMoves:0,checkersMoveStart:null,solitaire:null,solSelected:null,solHintTarget:null,undos:[],palette:'violet',style:'classic',chess:new Chess(),checkers:initialBoard(),turn:'w',selected:null,paths:null,stepIndex:0,taken:[],last:[],busy:false,over:false,serial:0,quiet:0,positions:new Map()};
 const puzzles=[
  '7r/N3b3/7n/1p3Q2/2p4k/4PK1P/1nP3P1/R1B1R3 w - - 1 26',
  'r1b1k1nr/p1p3pp/2pbp3/5p2/8/RPP2PPP/3NP3/2BQKB1R b Kkq - 0 11',
@@ -15,8 +15,12 @@ const puzzles=[
  'rnb1k2r/pp1p1p1p/3p3n/6B1/P7/2Q5/4PPPP/R3KBNR w KQkq - 1 12',
  '8/6k1/1p6/2n5/3r4/4K3/8/5q2 b - - 0 51',
  '1r3Qn1/p1p1p1pr/7p/p7/1n2k1P1/4P3/3PK2P/R1B3R1 w - - 1 25',
- '8/6p1/2k5/2r3Pp/P4P2/5K1P/2br4/2B5 b - - 2 36'
+ '8/6p1/2k5/2r3Pp/P4P2/5K1P/2br4/2B5 b - - 2 36',
+ 'k7/2P5/K7/8/8/8/8/8 w - - 0 1'
 ];
+const puzzleSets={1:puzzles.map(fen=>({fen,mate:1})),...{"2":[{"fen":"8/8/8/8/4Q3/7k/8/6K1 w - - 0 1","mate":2,"tree":{"g1f2":{"reply":"h3h2","next":{"e4h7":{"mate":true},"e4h4":{"mate":true},"e4g2":{"mate":true}}}}},{"fen":"3Q4/8/8/8/2K5/8/8/k7 w - - 0 1","mate":2,"tree":{"c4b3":{"reply":"a1b1","next":{"d8d1":{"mate":true}}}}}],"3":[{"fen":"8/8/8/8/8/1K6/7Q/5k2 w - - 0 1","mate":3,"tree":{"b3c3":{"reply":"f1e1","next":{"h2g2":{"reply":"e1d1","next":{"g2f1":{"mate":true},"g2d2":{"mate":true}}}}}}},{"fen":"2k5/Q7/8/8/3K4/8/8/8 w - - 0 1","mate":3,"tree":{"d4c5":{"reply":"c8d8","next":{"c5d6":{"reply":"d8e8","next":{"a7e7":{"mate":true}}}}},"d4d5":{"reply":"c8d8","next":{"d5d6":{"reply":"d8e8","next":{"a7e7":{"mate":true}}}}},"d4e5":{"reply":"c8d8","next":{"e5d6":{"reply":"d8e8","next":{"a7e7":{"mate":true}}}}}}}]}};
+const activePuzzles=()=>puzzleSets[state.puzzleLevel]||puzzleSets[1];
+const activePuzzle=()=>activePuzzles()[state.puzzleIndex];
 const isChess=()=>state.game==='chess'||state.game==='puzzle';
 const names={easy:'Лёгкий',medium:'Средний',hard:'Сложный'};
 const hints={easy:'Идеально для знакомства с игрой.',medium:'Идеально, чтобы размяться и подумать.',hard:'Бот будет продумывать ходы наперёд.'};
@@ -32,14 +36,14 @@ function updateLabels(){
   $('#human-sub').textContent=state.game==='solitaire'?'Собери все четыре масти':'Играешь '+(state.human==='w'?'белыми':'чёрными');
   const puzzle=state.game==='puzzle',solitaire=state.game==='solitaire';
   $('#opponent-name').textContent=solitaire?'Пасьянс для одного':puzzle?'Шахматная задача':'Неоновый бот';
-  $('#opponent-tag').textContent=solitaire?'КОСЫНКА':puzzle?'МАТ В 1':'БОТ';
-  $('#bot-sub').textContent=solitaire?'Раздача по одной карте':puzzle?'Найди мат в один ход':names[state.level]+' уровень · '+(state.human==='w'?'чёрные':'белые');
-  $('#difficulty-group').hidden=puzzle||solitaire;$('#color-group').hidden=puzzle||solitaire;$('#puzzle-controls').hidden=!puzzle;
-  $('#puzzle-count').textContent='Задача '+(state.puzzleIndex+1)+' из '+puzzles.length;
+  $('#opponent-tag').textContent=solitaire?'КОСЫНКА':puzzle?'МАТ В '+state.puzzleLevel:'БОТ';
+  $('#bot-sub').textContent=solitaire?'Раздача по одной карте':puzzle?'Найди мат в '+state.puzzleLevel+' '+(state.puzzleLevel===1?'ход':'хода'):names[state.level]+' уровень · '+(state.human==='w'?'чёрные':'белые');
+  $('#difficulty-group').hidden=puzzle||solitaire;$('#color-group').hidden=puzzle||solitaire;$('#puzzle-controls').hidden=!puzzle;$('#solitaire-controls').hidden=!solitaire;
+  $('#puzzle-count').textContent='Задача '+(state.puzzleIndex+1)+' из '+activePuzzles().length;$('#puzzle-goal').textContent='Поставь мат в '+state.puzzleLevel+' '+(state.puzzleLevel===1?'ход':'хода');$('#puzzle-level').value=String(state.puzzleLevel);
   $('#new-game span:first-child').textContent=puzzle?'Начать задачу заново':'Новая игра';
   $('#restart-note').textContent=solitaire?'Новая игра перемешает и раздаст карты заново.':puzzle?'Цвет и положение фигур заданы условием задачи.':'Смена игры, цвета или уровня начнёт новую партию.';
   $('#difficulty-hint').textContent=hints[state.level];
-  $('#rules-note').textContent=state.game==='solitaire'?'Нажми на карту, затем на стопку. Открой колоду, нажав на рубашку.':state.game==='puzzle'?'Найди ход, который сразу поставит мат. Неверный ход можно попробовать снова.':state.game==='chess'?'Нажми на фигуру, затем на подсвеченную клетку. Превращение пешки — в ферзя.':state.game==='russian'?'Русские шашки: простые бьют назад, дамки ходят по всей диагонали.':'Английские шашки: взятие обязательно, а дамка ходит на одну клетку.';
+  $('#rules-note').textContent=state.game==='solitaire'?'Нажми на карту, затем на стопку. Открой колоду, нажав на рубашку.':state.game==='puzzle'?'Найди форсированный мат за указанное количество ходов. Неверный ход можно попробовать снова.':state.game==='chess'?'Нажми на фигуру, затем на подсвеченную клетку. При превращении пешки можно выбрать фигуру.':state.game==='russian'?'Русские шашки: простые бьют назад, дамки ходят по всей диагонали.':'Английские шашки: взятие обязательно, а дамка ходит на одну клетку.';
   document.querySelectorAll('[data-game]').forEach(b=>b.classList.toggle('active',b.dataset.game===state.game));
   document.querySelectorAll('#difficulty button').forEach(b=>b.classList.toggle('active',b.dataset.value===state.level));
   document.querySelectorAll('#color button').forEach(b=>b.classList.toggle('active',b.dataset.value===(state.human==='w'?'white':'black')));
@@ -92,20 +96,20 @@ function attemptSolMove(to){
  if(!state.solSelected||state.over)return false;
  rememberUndo();const success=solMove(state.solitaire,state.solSelected,to);
  if(!success){state.undos.pop();setStatus('Такой ход невозможен','Проверь масть, цвет и достоинство карт.');render();return false;}
- pendingSolMotion='move';state.solSelected=null;if(solWon(state.solitaire)){state.over=true;setStatus('Пасьянс собран!','Все четыре масти на своих местах.');}else setStatus('Отличный ход','Продолжай собирать карты по мастям.');render();return true;
+ pendingSolMotion='move';playGameSound();state.solSelected=null;state.solHintTarget=null;if(solWon(state.solitaire)){recordWin('solitaire');state.over=true;setStatus('Пасьянс собран!','Все четыре масти на своих местах.');}else setStatus('Отличный ход','Продолжай собирать карты по мастям.');render();return true;
 }
-function selectSol(source){state.solSelected=source;setStatus('Карта выбрана','Теперь нажми на стопку назначения.');render();}
+function selectSol(source){state.solHintTarget=null;state.solSelected=source;setStatus('Карта выбрана','Теперь нажми на стопку назначения.');render();}
 function renderSolitaire(){
  const root=$('#solitaire'),game=state.solitaire;root.innerHTML='';
  const label=document.createElement('p');label.className='sol-label';label.textContent='КОЛОДА · ОТКРЫТАЯ КАРТА                    ДОМА ПО МАСТЯМ';root.appendChild(label);
  const top=document.createElement('div');top.className='sol-top';
  const stock=game.stock.length?cardButton(game.stock.at(-1),''):slot('Перевернуть колоду','↻');stock.setAttribute('aria-label',game.stock.length?'Взять карту из колоды, осталось '+game.stock.length:'Перевернуть колоду');
  if(game.stock.length){const count=document.createElement('span');count.className='sol-stock-count';count.textContent=game.stock.length;stock.appendChild(count);}
- stock.addEventListener('click',()=>{if(state.over)return;rememberUndo();const action=game.stock.length?'draw':'recycle';if(!solDraw(game)){state.undos.pop();setStatus('Колода пуста','Карт для переворота больше нет.');}else {pendingSolMotion=action;setStatus('Карта открыта','Выбери карту и стопку назначения.');}state.solSelected=null;render();});top.appendChild(stock);
- const waste=game.waste.at(-1);const wasteEl=waste?cardButton(waste,'открытая карта'):slot('Открытая карта пуста','');if(state.solSelected?.type==='waste')wasteEl.classList.add('selected-card');wasteEl.addEventListener('click',()=>{if(!state.over&&waste)selectSol({type:'waste'});});top.appendChild(wasteEl);
+ stock.addEventListener('click',()=>{if(state.over)return;rememberUndo();const action=game.stock.length?'draw':'recycle';if(!solDraw(game)){state.undos.pop();setStatus('Колода пуста','Карт для переворота больше нет.');}else {pendingSolMotion=action;playGameSound();setStatus('Карта открыта','Выбери карту и стопку назначения.');}state.solSelected=null;state.solHintTarget=null;render();});top.appendChild(stock);
+ const waste=game.waste.at(-1);const wasteEl=waste?cardButton(waste,'открытая карта'):slot('Открытая карта пуста','');if(waste)wasteEl.dataset.dragSource=JSON.stringify({type:'waste'});if(state.solSelected?.type==='waste')wasteEl.classList.add('selected-card');wasteEl.addEventListener('click',()=>{if(!state.over&&waste)selectSol({type:'waste'});});top.appendChild(wasteEl);
  const spacer=document.createElement('div');top.appendChild(spacer);
- game.foundation.forEach((pile,column)=>{const card=pile.at(-1),button=card?cardButton(card,'дом '+suitName[SUITS[column]]):slot('Дом '+suitName[SUITS[column]],suitSymbol[SUITS[column]]);if(state.solSelected?.type==='foundation'&&state.solSelected.column===column)button.classList.add('selected-card');button.addEventListener('click',()=>{if(state.over)return;if(state.solSelected){if(state.solSelected.type==='foundation'&&state.solSelected.column===column){state.solSelected=null;render();}else attemptSolMove({type:'foundation',column});}else if(card)selectSol({type:'foundation',column});});top.appendChild(button);});root.appendChild(top);
- const table=document.createElement('div');table.className='sol-tableau';game.tableau.forEach((pile,column)=>{const el=document.createElement('div');el.className='sol-column';if(!pile.length){const empty=slot('Пустой столбец '+(column+1),'＋');empty.addEventListener('click',()=>attemptSolMove({type:'tableau',column}));el.appendChild(empty);}pile.forEach((card,index)=>{const b=cardButton(card,'столбец '+(column+1));if(state.solSelected?.type==='tableau'&&state.solSelected.column===column&&index>=state.solSelected.index)b.classList.add('selected-card');b.addEventListener('click',()=>{if(state.over||!card.up)return;if(state.solSelected){if(state.solSelected.type==='tableau'&&state.solSelected.column===column){selectSol({type:'tableau',column,index});}else attemptSolMove({type:'tableau',column});}else selectSol({type:'tableau',column,index});});el.appendChild(b);});table.appendChild(el);});root.appendChild(table);
+ game.foundation.forEach((pile,column)=>{const card=pile.at(-1),button=card?cardButton(card,'дом '+suitName[SUITS[column]]):slot('Дом '+suitName[SUITS[column]],suitSymbol[SUITS[column]]);button.dataset.dropFoundation=column;if(state.solHintTarget?.type==='foundation'&&state.solHintTarget.column===column)button.classList.add('card-hint');if(card)button.dataset.dragSource=JSON.stringify({type:'foundation',column});if(state.solSelected?.type==='foundation'&&state.solSelected.column===column)button.classList.add('selected-card');button.addEventListener('click',()=>{if(state.over)return;if(state.solSelected){if(state.solSelected.type==='foundation'&&state.solSelected.column===column){state.solSelected=null;render();}else attemptSolMove({type:'foundation',column});}else if(card)selectSol({type:'foundation',column});});top.appendChild(button);});root.appendChild(top);
+ const table=document.createElement('div');table.className='sol-tableau';game.tableau.forEach((pile,column)=>{const el=document.createElement('div');el.className='sol-column';el.dataset.dropColumn=column;if(state.solHintTarget?.type==='tableau'&&state.solHintTarget.column===column)el.classList.add('hint-column');if(!pile.length){const empty=slot('Пустой столбец '+(column+1),'＋');empty.addEventListener('click',()=>attemptSolMove({type:'tableau',column}));el.appendChild(empty);}pile.forEach((card,index)=>{const b=cardButton(card,'столбец '+(column+1));if(card.up)b.dataset.dragSource=JSON.stringify({type:'tableau',column,index});if(state.solSelected?.type==='tableau'&&state.solSelected.column===column&&index>=state.solSelected.index)b.classList.add('selected-card');b.addEventListener('click',()=>{if(state.over||!card.up)return;if(state.solSelected){if(state.solSelected.type==='tableau'&&state.solSelected.column===column){selectSol({type:'tableau',column,index});}else attemptSolMove({type:'tableau',column});}else selectSol({type:'tableau',column,index});});el.appendChild(b);});table.appendChild(el);});root.appendChild(table);
 }
 function getLegalSquares(){
  if(!state.selected)return [];
@@ -114,7 +118,7 @@ function getLegalSquares(){
 }
 function render(){
  const solitaire=state.game==='solitaire';$('#chess-board-shell').hidden=solitaire;$('#solitaire').hidden=!solitaire;
- if(solitaire){const motion=pendingSolMotion;const before=motion?captureCardRects():null;pendingSolMotion='';renderSolitaire();if(before)runCardMotions(before,motion);$('#turn-indicator').style.visibility=state.over?'hidden':'visible';$('#undo').disabled=state.undos.length===0;return;}
+ if(solitaire){const motion=pendingSolMotion;const before=motion?captureCardRects():null;pendingSolMotion='';renderSolitaire();if(before)runCardMotions(before,motion);$('#turn-indicator').style.visibility=state.over?'hidden':'visible';$('#undo').disabled=state.undos.length===0;saveSession();return;}
  const oldRects=pendingBoardMotions.length?captureBoardRects():null;
  boardEl.innerHTML=''; const legal=getLegalSquares();const reversed=state.human==='b';
  for(let vr=0;vr<8;vr++) for(let vc=0;vc<8;vc++){
@@ -132,30 +136,48 @@ function render(){
  }
  if(oldRects)runBoardMotions(oldRects);
  $('#turn-indicator').style.visibility=(!state.busy&&!state.over)?'visible':'hidden';
- $('#undo').disabled=state.undos.length===0;
+ $('#undo').disabled=state.undos.length===0;saveSession();
 }
 function restart(){
- stopMotions();state.serial++;state.undos=[];state.solSelected=null;state.solitaire=state.game==='solitaire'?newSolitaire():null;state.chess=state.game==='puzzle'?new Chess(puzzles[state.puzzleIndex]):new Chess();if(state.game==='puzzle')state.human=state.chess.turn();state.checkers=initialBoard();state.turn='w';state.selected=null;state.paths=null;state.stepIndex=0;state.taken=[];state.last=[];state.busy=false;state.over=false;state.quiet=0;state.positions=new Map();
+ stopMotions();if($('#promotion-dialog').open)$('#promotion-dialog').close();pendingPromotion=null;state.serial++;state.credited=false;state.kingQuiet=0;state.materialGroup=0;state.materialClock=0;state.domKey='';state.domMoves=0;state.roadKey='';state.roadMoves=0;state.checkersMoveStart=null;state.undos=[];state.solSelected=null;state.solHintTarget=null;state.solitaire=state.game==='solitaire'?newSolitaire():null;state.chess=state.game==='puzzle'?new Chess(activePuzzle().fen):new Chess();if(state.game==='puzzle'){state.human=state.chess.turn();state.puzzleTree=activePuzzle().tree||null;state.puzzleRemaining=state.puzzleLevel;state.pendingPuzzleReply=null;}state.checkers=initialBoard();state.turn='w';state.selected=null;state.paths=null;state.stepIndex=0;state.taken=[];state.last=[];state.busy=false;state.over=false;state.quiet=0;state.positions=new Map();
  state.positions.set(checkersKey(),'1'); updateLabels();
  if(state.game==='solitaire')setStatus('Собери пасьянс','Нажми на колоду или выбери карту и стопку.');
- else if(state.game==='puzzle')setStatus('Мат в один ход','Ход '+(state.human==='w'?'белых':'чёрных')+'. Найди решение.');
+ else if(state.game==='puzzle')setStatus('Мат в '+state.puzzleLevel+' '+(state.puzzleLevel===1?'ход':'хода'),'Ход '+(state.human==='w'?'белых':'чёрных')+'. Найди решение.');
  else setStatus(state.human==='w'?'Твой ход':'Ход бота',state.human==='w'?'Выбери фигуру, чтобы начать игру':'Бот играет белыми и ходит первым.');
  render(); if(state.game!=='puzzle'&&state.game!=='solitaire'&&state.human==='b')queueBot();
+}
+let pendingPromotion=null;
+function performChessMove(move){
+ const from=boardCoord(move.from),to=boardCoord(move.to);const branch=state.game==='puzzle'&&state.puzzleTree?state.puzzleTree[move.from+move.to+(move.promotion||'')]:null;
+ rememberUndo();queueChessMotion(move);state.chess.move(move);state.last=[from,to];state.selected=null;playGameSound();
+ if(state.game==='puzzle'){
+  if(state.chess.isCheckmate()){recordPuzzle();state.over=true;setStatus('Верно, мат!','Задача решена. Переходи к следующей.');render();}
+  else if(branch&&branch.reply){state.puzzleTree=branch.next;state.puzzleRemaining--;state.pendingPuzzleReply=branch.reply;queuePuzzleReply();}
+  else{state.chess.undo();state.undos.pop();pendingBoardMotions=[];queueBoardMotion(from,[to],true);state.last=[];setStatus('Попробуй ещё','Этот ход не приводит к мату за указанное число ходов.');render();}
+ }else afterHuman();
+}
+function queuePuzzleReply(){
+ state.busy=true;setStatus('Хороший ход','Соперник отвечает…');render();const serial=state.serial;
+ setTimeout(()=>{if(serial!==state.serial||!state.pendingPuzzleReply)return;const uci=state.pendingPuzzleReply;const move=state.chess.moves({verbose:true}).find(m=>m.from+m.to+(m.promotion||'')===uci);if(!move){state.busy=false;state.pendingPuzzleReply=null;setStatus('Не удалось продолжить','Начни задачу заново.');render();return;}queueChessMotion(move);state.chess.move(move);playGameSound();state.last=[boardCoord(move.from),boardCoord(move.to)];state.pendingPuzzleReply=null;state.busy=false;setStatus('Твой ход','Найди продолжение: мат за '+state.puzzleRemaining+' '+(state.puzzleRemaining===1?'ход':'хода')+'.');render();},430);
 }
 function onSquare(r,c){
  if(state.busy||state.over)return;
  if(isChess()){
    const p=state.chess.get(pos(r,c));
    if(state.selected){const move=state.chess.moves({square:pos(...state.selected),verbose:true}).find(m=>m.to===pos(r,c));
-     if(move){const from=state.selected;rememberUndo();queueChessMotion(move);state.chess.move({from:pos(...from),to:pos(r,c),promotion:'q'});state.last=[from,[r,c]];state.selected=null;if(state.game==='puzzle'){if(state.chess.isCheckmate()){state.over=true;setStatus('Верно, мат!','Задача решена. Переходи к следующей.');}else{state.chess.undo();state.undos.pop();pendingBoardMotions=[];queueBoardMotion(from,[[r,c]],true);state.last=[];setStatus('Пока не мат','Попробуй другой ход — позиция восстановлена.');}render();}else afterHuman();return;}}
+     if(move){
+      if(move.promotion){pendingPromotion={from:move.from,to:move.to};$('#promotion-dialog').showModal();}
+      else performChessMove(move);
+      return;
+     }}
    state.selected=p&&p.color===state.human?[r,c]:null;render();return;
  }
  const p=state.checkers[r][c];
  if(state.selected && state.paths){
    const matching=state.paths.filter(path=>path.steps[state.stepIndex].r===r&&path.steps[state.stepIndex].c===c);
-   if(matching.length){const step=matching[0].steps[state.stepIndex];if(state.stepIndex===0)rememberUndo();const currentUndo=state.undos.at(-1);if(state.stepIndex===0)currentUndo.checkerMotions.push({from:[...state.selected],path:[[r,c]]});else currentUndo.checkerMotions.at(-1).path.push([r,c]);queueBoardMotion(state.selected,[[r,c]]);state.checkers=applyStep(state.checkers,state.selected,step,variant()!=='russian');if(step.capture&&variant()==='russian')state.taken.push(step.capture);state.last=[state.selected,[r,c]];state.selected=[r,c];state.paths=matching;state.stepIndex++;
+   if(matching.length){const step=matching[0].steps[state.stepIndex];if(state.stepIndex===0){rememberUndo();state.checkersMoveStart={wasKing:state.checkers[state.selected[0]][state.selected[1]].king};}const currentUndo=state.undos.at(-1);if(state.stepIndex===0)currentUndo.checkerMotions.push({from:[...state.selected],path:[[r,c]]});else currentUndo.checkerMotions.at(-1).path.push([r,c]);queueBoardMotion(state.selected,[[r,c]]);playGameSound();state.checkers=applyStep(state.checkers,state.selected,step,variant()!=='russian');if(step.capture&&variant()==='russian')state.taken.push(step.capture);state.last=[state.selected,[r,c]];state.selected=[r,c];state.paths=matching;state.stepIndex++;
      if(matching[0].steps.length>state.stepIndex){setStatus('Продолжай взятие','Этой шашкой нужно побить дальше.');render();return;}
-     const captured=matching[0].steps.some(s=>s.capture);if(variant()==='russian')for(const [tr,tc] of state.taken)state.checkers[tr][tc]=null;finishCheckersTurn(captured);afterHuman();return;
+     const captured=matching[0].steps.some(s=>s.capture);const wasKing=state.checkersMoveStart.wasKing;const promoted=!wasKing&&state.checkers[r][c].king;if(variant()==='russian')for(const [tr,tc] of state.taken)state.checkers[tr][tc]=null;finishCheckersTurn(captured,wasKing,promoted);afterHuman();return;
    }
    if(state.stepIndex>0)return;
  }
@@ -166,14 +188,13 @@ function onSquare(r,c){
 }
 // Each snapshot is the position before a human move; undo also takes back the bot reply.
 function rememberUndo(){
- state.undos.push({moves:isChess()&&state.game!=='puzzle'?state.chess.history({verbose:true}).map(m=>({from:m.from,to:m.to,promotion:m.promotion})):null,
-  solitaire:state.game==='solitaire'?solClone(state.solitaire):null,checkers:copyBoard(state.checkers),checkerMotions:[],turn:state.turn,quiet:state.quiet,positions:new Map(state.positions),last:state.last.map(sq=>[...sq])});
+ state.undos.push({moves:isChess()?state.chess.history({verbose:true}).map(m=>({from:m.from,to:m.to,promotion:m.promotion})):null,
+  solitaire:state.game==='solitaire'?solClone(state.solitaire):null,checkers:copyBoard(state.checkers),checkerMotions:[],puzzleTree:state.puzzleTree,puzzleRemaining:state.puzzleRemaining,turn:state.turn,quiet:state.quiet,kingQuiet:state.kingQuiet,materialGroup:state.materialGroup,materialClock:state.materialClock,domKey:state.domKey,domMoves:state.domMoves,roadKey:state.roadKey,roadMoves:state.roadMoves,positions:new Map(state.positions),last:state.last.map(sq=>[...sq])});
 }
 function undoMove(){
  if(!state.undos.length)return;
  const previous=state.undos.pop();stopMotions();if(state.game==='solitaire')pendingSolMotion='undo';
- if(state.game==='puzzle'&&state.last.length===2)queueBoardMotion(state.last[1],[state.last[0]]);
- if(state.game==='chess')for(const move of state.chess.history({verbose:true}).slice(previous.moves.length)){
+ if(isChess())for(const move of state.chess.history({verbose:true}).slice(previous.moves.length)){
   const actual=state.chess.get(move.to);if(!actual||actual.color!==move.color||actual.type!==(move.promotion||move.piece))continue;
   const from=boardCoord(move.from),to=boardCoord(move.to);queueBoardMotion(to,[from]);
   if(move.piece==='k'&&Math.abs(to[1]-from[1])===2){const side=to[1]>from[1];queueBoardMotion([from[0],side?5:3],[[from[0],side?7:0]]);}
@@ -183,19 +204,28 @@ function undoMove(){
   if(current&&original&&current.color===original.color)queueBoardMotion(end,[...motion.path.slice(0,-1).reverse(),motion.from]);
  }
  state.serial++;state.busy=false;state.over=false;
- if(state.game==='solitaire'){state.solitaire=solClone(previous.solitaire);state.solSelected=null;}
- else if(state.game==='puzzle')state.chess=new Chess(puzzles[state.puzzleIndex]);
+ if(state.game==='solitaire'){state.solitaire=solClone(previous.solitaire);state.solSelected=null;state.solHintTarget=null;}
+ else if(state.game==='puzzle'){state.chess=new Chess(activePuzzle().fen);for(const move of previous.moves||[])state.chess.move(move);state.puzzleTree=previous.puzzleTree;state.puzzleRemaining=previous.puzzleRemaining;state.pendingPuzzleReply=null;}
  else if(state.game==='chess'){state.chess=new Chess();for(const move of previous.moves)state.chess.move(move);}
- else {state.checkers=copyBoard(previous.checkers);state.turn=previous.turn;state.quiet=previous.quiet;state.positions=new Map(previous.positions);}
+ else {state.checkers=copyBoard(previous.checkers);state.turn=previous.turn;state.quiet=previous.quiet;state.kingQuiet=previous.kingQuiet||0;state.materialGroup=previous.materialGroup||0;state.materialClock=previous.materialClock||0;state.domKey=previous.domKey||'';state.domMoves=previous.domMoves||0;state.roadKey=previous.roadKey||'';state.roadMoves=previous.roadMoves||0;state.checkersMoveStart=null;state.positions=new Map(previous.positions);}
  state.selected=null;state.paths=null;state.stepIndex=0;state.taken=[];state.last=previous.last;
  if(state.game==='solitaire')setStatus('Ход отменён','Продолжай собирать пасьянс.');
- else if(state.game==='puzzle')setStatus('Ход отменён','Найди мат в один ход.');
+ else if(state.game==='puzzle')setStatus('Ход отменён','Продолжай решать задачу.');
  else if(state.game==='chess'&&state.chess.isCheck())setStatus('Ход отменён — шах!','Твой король под атакой. Защити его.');
  else setStatus('Ход отменён','Попробуй другой ход.');
  render();
 }
 function checkersKey(){return state.turn+':'+state.checkers.map(row=>row.map(p=>!p?'.':p.color+(p.king?'K':'M')).join(',')).join('/');}
-function finishCheckersTurn(captured){state.turn=other(state.turn);state.selected=null;state.paths=null;state.stepIndex=0;state.taken=[];state.quiet=captured?0:state.quiet+1;const key=checkersKey();state.positions.set(key,Number(state.positions.get(key)||0)+1);}
+function finishCheckersTurn(captured,wasKing,promoted){
+ state.kingQuiet=!captured&&wasKing?state.kingQuiet+1:0;
+ const pieces=state.checkers.flat().filter(Boolean),bothKings=pieces.some(p=>p.color==='w'&&p.king)&&pieces.some(p=>p.color==='b'&&p.king);
+ const group=bothKings?(pieces.length<=3?3:pieces.length<=5?5:pieces.length<=7?7:0):0;
+ state.materialClock=group&&group===state.materialGroup&&!captured&&!promoted?state.materialClock+1:0;state.materialGroup=group;
+ const byColor={w:[],b:[]};for(let r=0;r<8;r++)for(let c=0;c<8;c++){const p=state.checkers[r][c];if(p)byColor[p.color].push({...p,r,c});}
+ let dominant='',road='';for(const side of ['w','b']){const strong=byColor[side],weak=byColor[other(side)];if(weak.length===1&&weak[0].king){if(strong.filter(p=>p.king).length>=3)dominant=side;if(strong.length===3&&weak[0].r+weak[0].c===7)road=side;}}
+ state.domMoves=dominant&&dominant===state.domKey&&!captured?state.domMoves+(state.turn===dominant?1:0):0;state.domKey=dominant;
+ state.roadMoves=road&&road===state.roadKey&&!captured?state.roadMoves+(state.turn===road?1:0):0;state.roadKey=road;state.checkersMoveStart=null;
+ state.turn=other(state.turn);state.selected=null;state.paths=null;state.stepIndex=0;state.taken=[];state.quiet=captured?0:state.quiet+1;const key=checkersKey();state.positions.set(key,Number(state.positions.get(key)||0)+1);}
 function result(){
  if(state.game==='chess'){
   const ch=state.chess;
@@ -206,18 +236,18 @@ function result(){
  if(!legalTurns(state.checkers,state.turn,variant()).length)return {title:state.turn===state.human?'Победа бота':'Ты победил!',detail:'У соперника не осталось допустимых ходов.'};
  if(Number(state.positions.get(checkersKey())||0)>=3)return {title:'Ничья',detail:'Одна и та же позиция повторилась три раза.'};
  // Local simplified draw convention, to avoid endless games.
- if(state.quiet>=80)return {title:'Ничья',detail:'80 полуходов без взятия — игра закончена вничью.'};
+ if(state.game==='russian'){if(state.roadKey&&state.roadMoves>=5)return {title:'Ничья',detail:'Пять ходов сильнейшей стороны: три шашки против дамки на большой дороге.'};if(state.domKey&&state.domMoves>=15)return {title:'Ничья',detail:'15 ходов сильнейшей стороны: три или более дамки против одной дамки.'};if(state.kingQuiet>=30)return {title:'Ничья',detail:'15 ходов только дамками без взятий и ходов простыми.'};const limit={3:10,5:60,7:120}[state.materialGroup];if(limit&&state.materialClock>=limit)return {title:'Ничья',detail:'Лимит ходов без изменения соотношения сил в дамочном окончании.'};}else if(state.quiet>=80)return {title:'Ничья',detail:'80 полуходов без взятия — игра закончена вничью.'};
  return null;
 }
 function afterHuman(){const res=result();if(res){endGame(res);return;}queueBot();}
-function endGame(res){state.over=true;state.busy=false;setStatus(res.title,res.detail);render();}
+function endGame(res){if(res.title==='Ты победил!')recordWin(state.game);state.over=true;state.busy=false;setStatus(res.title,res.detail);render();}
 function queueBot(){
  state.busy=true;state.selected=null;setStatus('Бот думает','Секунду, соперник выбирает ход…');render();const serial=state.serial;
  setTimeout(()=>{if(serial!==state.serial)return;
    if(state.game==='chess'){
-     const move=chessBot();if(move){queueChessMotion(move);state.chess.move(move);state.last=[[8-Number(move.from[1]),files.indexOf(move.from[0])],[8-Number(move.to[1]),files.indexOf(move.to[0])]];}
+     const move=chessBot();if(move){queueChessMotion(move);playGameSound();state.chess.move(move);state.last=[[8-Number(move.from[1]),files.indexOf(move.from[0])],[8-Number(move.to[1]),files.indexOf(move.to[0])]];}
    } else {
-     const move=checkersBot();if(move){const path=move.steps.map(step=>[step.r,step.c]);if(state.undos.length)state.undos.at(-1).checkerMotions.push({from:[...move.from],path});queueBoardMotion(move.from,path);state.checkers=applyTurn(state.checkers,move,variant());const step=move.steps[move.steps.length-1];state.last=[move.from,[step.r,step.c]];finishCheckersTurn(move.steps.some(s=>s.capture));}
+     const move=checkersBot();if(move){const startPiece=state.checkers[move.from[0]][move.from[1]];const wasKing=startPiece.king;const path=move.steps.map(step=>[step.r,step.c]);if(state.undos.length)state.undos.at(-1).checkerMotions.push({from:[...move.from],path});queueBoardMotion(move.from,path);playGameSound();state.checkers=applyTurn(state.checkers,move,variant());const step=move.steps[move.steps.length-1];state.last=[move.from,[step.r,step.c]];finishCheckersTurn(move.steps.some(s=>s.capture),wasKing,!wasKing&&state.checkers[step.r][step.c].king);}
    }
    state.busy=false;const res=result();if(res){endGame(res);return;}
    const check=state.game==='chess'&&state.chess.isCheck();setStatus(check?'Шах! Твой ход':'Твой ход',check?'Твой король под атакой. Защити его.':state.game==='chess'?'Выбери фигуру и клетку для хода.':'Выбери шашку и подсвеченную клетку.');render();
@@ -235,16 +265,21 @@ function checkersBot(){const bot=other(state.human),moves=legalTurns(state.check
 document.querySelectorAll('[data-game]').forEach(b=>b.addEventListener('click',()=>{if(state.game!==b.dataset.game){if(state.game!=='puzzle'&&b.dataset.game==='puzzle')state.savedHuman=state.human;if(state.game==='puzzle'&&b.dataset.game!=='puzzle')state.human=state.savedHuman;state.game=b.dataset.game;restart();}}));
 document.querySelectorAll('#difficulty button').forEach(b=>b.addEventListener('click',()=>{if(state.level!==b.dataset.value){state.level=b.dataset.value;restart();}}));
 document.querySelectorAll('#color button').forEach(b=>b.addEventListener('click',()=>{const c=b.dataset.value==='white'?'w':'b';if(state.human!==c){state.human=c;restart();}}));
-document.querySelectorAll('#palette button').forEach(b=>b.addEventListener('click',()=>{state.palette=b.dataset.value;updateLabels();}));
-$('#piece-style').addEventListener('change',e=>{state.style=e.target.value;updateLabels();});
+document.querySelectorAll('#palette button').forEach(b=>b.addEventListener('click',()=>{state.palette=b.dataset.value;updateLabels();saveSession();}));
+$('#piece-style').addEventListener('change',e=>{state.style=e.target.value;updateLabels();saveSession();});
+document.querySelectorAll('[data-promote]').forEach(b=>b.addEventListener('click',()=>{if(!pendingPromotion)return;const target=pendingPromotion;pendingPromotion=null;$('#promotion-dialog').close();const move=state.chess.moves({square:target.from,verbose:true}).find(m=>m.to===target.to&&m.promotion===b.dataset.promote);if(move)performChessMove(move);}));
+$('#promotion-close').addEventListener('click',()=>{pendingPromotion=null;$('#promotion-dialog').close();});
+$('#promotion-dialog').addEventListener('cancel',()=>{pendingPromotion=null;});
+$('#solitaire-hint').addEventListener('click',()=>{if(state.over)return;const hint=findSolHint(state.solitaire);if(!hint){setStatus('Ходов не найдено','Начни новую игру или верни предыдущий ход.');return;}if(hint.draw){setStatus('Подсказка','Открой карту из колоды или переверни её.');render();return;}selectSol(hint.from);state.solHintTarget=hint.to;const destination=hint.to.type==='foundation'?'в дом своей масти':'в столбец '+(hint.to.column+1);setStatus('Подсказка','Перемести '+cardName(hint.card)+' '+destination+'.');render();});
 $('#restart').addEventListener('click',restart);$('#new-game').addEventListener('click',restart);$('#undo').addEventListener('click',undoMove);
-$('#puzzle-prev').addEventListener('click',()=>{state.puzzleIndex=(state.puzzleIndex+puzzles.length-1)%puzzles.length;restart();});
-$('#puzzle-next').addEventListener('click',()=>{state.puzzleIndex=(state.puzzleIndex+1)%puzzles.length;restart();});
-$('#puzzle-hint').addEventListener('click',()=>{if(state.over){setStatus('Уже решено!','Выбери следующую задачу или начни эту заново.');return;}const ch=state.chess;const moves=ch.moves({verbose:true});for(const move of moves){ch.move(move);const mate=ch.isCheckmate();ch.undo();if(mate){state.selected=[8-Number(move.from[1]),files.indexOf(move.from[0])];setStatus('Подсказка','Попробуй сходить фигурой с клетки '+move.from.toUpperCase()+'.');render();return;}}});
+$('#puzzle-prev').addEventListener('click',()=>{state.puzzleIndex=(state.puzzleIndex+activePuzzles().length-1)%activePuzzles().length;restart();});
+$('#puzzle-next').addEventListener('click',()=>{state.puzzleIndex=(state.puzzleIndex+1)%activePuzzles().length;restart();});
+$('#puzzle-level').addEventListener('change',event=>{state.puzzleLevel=Number(event.target.value);state.puzzleIndex=0;restart();});
+$('#puzzle-hint').addEventListener('click',()=>{if(state.over||state.busy){if(state.over)setStatus('Уже решено!','Выбери следующую задачу или начни эту заново.');return;}const ch=state.chess;let move=null;if(state.puzzleTree){const uci=Object.keys(state.puzzleTree)[0];move=ch.moves({verbose:true}).find(m=>m.from+m.to+(m.promotion||'')===uci);}else for(const candidate of ch.moves({verbose:true})){ch.move(candidate);const mate=ch.isCheckmate();ch.undo();if(mate){move=candidate;break;}}if(move){state.selected=boardCoord(move.from);setStatus('Подсказка','Попробуй сходить фигурой с клетки '+move.from.toUpperCase()+'.');render();}});
 $('#rules-button').addEventListener('click',()=>{
  const chess=isChess(),russian=state.game==='russian',puzzle=state.game==='puzzle',solitaire=state.game==='solitaire';
  $('#rules-title').textContent=solitaire?'Пасьянс «Косынка»':puzzle?'Как решать головоломки':chess?'Как играть в шахматы':russian?'Русские шашки':'Английские шашки';
- $('#rules-content').innerHTML=solitaire?'<p>Цель — собрать четыре масти в домах: от туза до короля.</p><ul><li>Нажми на колоду, чтобы открыть одну карту. Когда колода закончится, нажми ещё раз, чтобы перевернуть открытые карты; количество проходов не ограничено.</li><li>Нажми на открытую карту или последовательность, затем на целевой столбец либо дом. На столбцы кладут карты на единицу младше и другого цвета. В пустой столбец можно положить короля или стопку, начинающуюся с короля.</li><li>В дом помещают карты одной масти по возрастанию, начиная с туза. Карту из дома можно вернуть на столбец.</li><li>Кнопка «Вернуть ход» отменяет последний ход или открытие карты. Не каждая случайная раздача обязательно имеет решение.</li></ul>':puzzle?'<p>В каждой задаче найди ход, который сразу ставит мат королю соперника. Цвет хода указан под доской.</p><ul><li>Выбери фигуру, затем клетку назначения. Неверный ход автоматически отменяется.</li><li>Кнопка «Подсказка» выделит фигуру, которой можно поставить мат.</li><li>Кнопки «Назад» и «Далее» переключают задачи. Прогресс не сохраняется после обновления страницы.</li></ul>':chess?'<p>Выбери свою фигуру, затем нажми на подсвеченную клетку. Белые ходят первыми.</p><ul><li>Цель — поставить мат королю соперника.</li><li>Поддерживаются рокировка, взятие на проходе и ничья по правилам шахмат.</li><li>Пешка, достигшая последней горизонтали, автоматически превращается в ферзя.</li></ul>':russian?'<p>Русские шашки, доска 8 × 8. Белые ходят первыми.</p><ul><li>Простая шашка ходит на одну клетку вперёд и бьёт вперёд и назад, перепрыгивая через соперника.</li><li>Дамка ходит по диагонали на любое количество свободных клеток. При взятии она перепрыгивает через одну шашку и может остановиться на любой свободной клетке за ней.</li><li>Взятие обязательно; при наличии выбора можно взять любым разрешённым способом. Если взятие продолжается, нужно бить дальше той же шашкой.</li><li>Побитые шашки снимаются в конце хода и до этого не дают пройти через себя ещё раз. При достижении последней горизонтали во время взятия простая сразу становится дамкой и продолжает бить как дамка.</li><li>Здесь действует упрощённое правило ничьей: тройное повторение позиции или 80 полуходов без взятия; остальные специальные правила ничьей не реализованы.</li></ul>':'<p>Английские шашки, доска 8 × 8. Белые ходят первыми.</p><ul><li>Простая шашка ходит на одну клетку вперёд и бьёт только вперёд. Взятие обязательно.</li><li>Если можно бить дальше, продолжай ход той же шашкой.</li><li>Дойдя до края, шашка становится дамкой, и ход заканчивается. Дамка ходит и бьёт на одну клетку вперёд или назад.</li><li>Здесь действует упрощённое правило ничьей: тройное повторение позиции или 80 полуходов без взятия.</li></ul>';
+ $('#rules-content').innerHTML=solitaire?'<p>Цель — собрать четыре масти в домах: от туза до короля.</p><ul><li>Нажми на колоду, чтобы открыть одну карту. Когда колода закончится, нажми ещё раз, чтобы перевернуть открытые карты; количество проходов не ограничено.</li><li>Нажми на открытую карту или последовательность, затем на целевой столбец либо дом. На столбцы кладут карты на единицу младше и другого цвета. В пустой столбец можно положить короля или стопку, начинающуюся с короля.</li><li>В дом помещают карты одной масти по возрастанию, начиная с туза. Карту из дома можно вернуть на столбец.</li><li>Кнопка «Вернуть ход» отменяет последний ход или открытие карты. Не каждая случайная раздача обязательно имеет решение.</li></ul>':puzzle?'<p>Найди форсированный мат в указанное количество ходов. При задачах в два или три хода соперник отвечает между твоими ходами.</p><ul><li>Выбери фигуру, затем клетку назначения. Неверный ход автоматически отменяется.</li><li>Кнопка «Подсказка» выделит фигуру, которой можно поставить мат.</li><li>Кнопки «Назад» и «Далее» переключают задачи. Прогресс сохраняется в этом браузере.</li></ul>':chess?'<p>Выбери свою фигуру, затем нажми на подсвеченную клетку. Белые ходят первыми.</p><ul><li>Цель — поставить мат королю соперника.</li><li>Поддерживаются рокировка, взятие на проходе и ничья по правилам шахмат.</li><li>Пешка, достигшая последней горизонтали, превращается в выбранную вами фигуру.</li></ul>':russian?'<p>Русские шашки, доска 8 × 8. Белые ходят первыми.</p><ul><li>Простая шашка ходит на одну клетку вперёд и бьёт вперёд и назад, перепрыгивая через соперника.</li><li>Дамка ходит по диагонали на любое количество свободных клеток. При взятии она перепрыгивает через одну шашку и может остановиться на любой свободной клетке за ней.</li><li>Взятие обязательно; при наличии выбора можно взять любым разрешённым способом. Если взятие продолжается, нужно бить дальше той же шашкой.</li><li>Побитые шашки снимаются в конце хода и до этого не дают пройти через себя ещё раз. При достижении последней горизонтали во время взятия простая сразу становится дамкой и продолжает бить как дамка.</li><li>Здесь действует упрощённое правило ничьей: тройное повторение, 15 ходов только дамками и несколько лимитов малых окончаний, включая три дамки против одной. Автоматическая ничья — приближение турнирных правил; случаи, требующие решения судьи, не реализованы.</li></ul>':'<p>Английские шашки, доска 8 × 8. Белые ходят первыми.</p><ul><li>Простая шашка ходит на одну клетку вперёд и бьёт только вперёд. Взятие обязательно.</li><li>Если можно бить дальше, продолжай ход той же шашкой.</li><li>Дойдя до края, шашка становится дамкой, и ход заканчивается. Дамка ходит и бьёт на одну клетку вперёд или назад.</li><li>Здесь действует упрощённое правило ничьей: тройное повторение позиции или 80 полуходов без взятия.</li></ul>';
  $('#rules-dialog').showModal();
 });
 $('#close-rules').addEventListener('click',()=>$('#rules-dialog').close());$('#close-rules-bottom').addEventListener('click',()=>$('#rules-dialog').close());
@@ -258,4 +293,49 @@ const vibrationAvailable=typeof navigator.vibrate==='function';let vibrationEnab
 function applyHaptics(){$('#haptic-toggle').disabled=!vibrationAvailable;$('#haptic-toggle').setAttribute('aria-checked',String(vibrationEnabled));$('#haptic-desc').textContent=vibrationAvailable?'Вибрация при нажатиях':'Не поддерживается браузером';}
 $('#haptic-toggle').addEventListener('click',()=>{vibrationEnabled=!vibrationEnabled;savePreference('hod-haptics',vibrationEnabled?'on':'off');applyHaptics();});
 document.addEventListener('click',e=>{if(vibrationEnabled&&e.target.closest('button'))try{navigator.vibrate(12);}catch{} });applyHaptics();
-restart();
+// Pointer events support both mouse and touch, without replacing tap-to-move.
+let activeDrag=null,suppressDragClick=false;
+document.addEventListener('pointerdown',event=>{
+ if(event.button!==0||state.busy||state.over||pendingPromotion)return;
+ const piece=event.target.closest('.square .piece, .square .checker');const card=event.target.closest('[data-drag-source]');let source=null,element=null;
+ if(piece){const square=piece.closest('.square');if(!square)return;const coords=boardCoord(square.dataset.pos);const value=isChess()?state.chess.get(square.dataset.pos):state.checkers[coords[0]][coords[1]];if(!value||value.color!==state.human)return;source={kind:'board',coords};element=piece;}
+ else if(card&&state.game==='solitaire'){try{source={kind:'card',from:JSON.parse(card.dataset.dragSource)};element=card;}catch{return;}}
+ if(!source)return;const rect=element.getBoundingClientRect();activeDrag={id:event.pointerId,startX:event.clientX,startY:event.clientY,source,element,rect,ghost:null};
+});
+document.addEventListener('pointermove',event=>{
+ if(!activeDrag||activeDrag.id!==event.pointerId)return;const drag=activeDrag,dx=event.clientX-drag.startX,dy=event.clientY-drag.startY;
+ if(!drag.ghost&&Math.hypot(dx,dy)>8){const ghost=drag.element.cloneNode(true);ghost.classList.add('drag-ghost');ghost.style.width=drag.rect.width+'px';ghost.style.height=drag.rect.height+'px';ghost.style.left=drag.rect.left+'px';ghost.style.top=drag.rect.top+'px';document.body.appendChild(ghost);drag.ghost=ghost;}
+ if(drag.ghost){event.preventDefault();drag.ghost.style.transform=`translate(${dx}px, ${dy}px)`;}
+},{passive:false});
+document.addEventListener('pointerup',event=>{
+ if(!activeDrag||activeDrag.id!==event.pointerId)return;const drag=activeDrag;activeDrag=null;if(!drag.ghost)return;
+ drag.ghost.remove();suppressDragClick=true;setTimeout(()=>{suppressDragClick=false;},100);const under=document.elementFromPoint(event.clientX,event.clientY);if(!under)return;
+ if(drag.source.kind==='board'){const target=under.closest('.square[data-pos]');if(!target)return;const from=drag.source.coords,to=boardCoord(target.dataset.pos);onSquare(...from);onSquare(...to);}
+ else {const foundation=under.closest('[data-drop-foundation]'),column=under.closest('[data-drop-column]');const to=foundation?{type:'foundation',column:Number(foundation.dataset.dropFoundation)}:column?{type:'tableau',column:Number(column.dataset.dropColumn)}:null;if(!to)return;state.solSelected=drag.source.from;attemptSolMove(to);}
+});
+document.addEventListener('pointercancel',()=>{if(activeDrag?.ghost)activeDrag.ghost.remove();activeDrag=null;});
+document.addEventListener('click',event=>{if(suppressDragClick){event.preventDefault();event.stopImmediatePropagation();suppressDragClick=false;}},true);
+
+// Local-only session and statistics; failures in private browsing never block play.
+const SESSION_KEY='hod-session-v2',STATS_KEY='hod-stats-v1';let restoringSession=false;
+function saveSession(){
+ if(restoringSession)return;
+ try{const {chess,serial,...data}=state;const moves=chess.history({verbose:true}).map(m=>({from:m.from,to:m.to,promotion:m.promotion}));const payload={version:2,data,moves,title:$('#status-title').textContent,detail:$('#status-detail').textContent};localStorage.setItem(SESSION_KEY,JSON.stringify(payload,(_k,v)=>v instanceof Map?{__map:[...v]}:v));}catch{}
+}
+function restoreSession(){
+ try{const raw=localStorage.getItem(SESSION_KEY);if(!raw)return false;const saved=JSON.parse(raw,(_k,v)=>v&&v.__map?new Map(v.__map):v);if(saved.version!==2||!saved.data||!['chess','checkers','russian','solitaire','puzzle'].includes(saved.data.game))return false;
+  restoringSession=true;Object.assign(state,saved.data);state.serial++;const wasBusy=state.busy;state.busy=false;state.chess=state.game==='puzzle'?new Chess(activePuzzle().fen):new Chess();for(const m of saved.moves||[])state.chess.move(m);state.positions=state.positions instanceof Map?state.positions:new Map();state.undos=Array.isArray(state.undos)?state.undos:[];updateLabels();setStatus(saved.title||'Продолжай игру',saved.detail||'Партия восстановлена.');render();restoringSession=false;
+  if(!state.over&&state.game==='chess'&&state.chess.turn()!==state.human)queueBot();else if(!state.over&&(state.game==='checkers'||state.game==='russian')&&state.turn!==state.human)queueBot();else if(!state.over&&state.game==='puzzle'&&wasBusy&&state.pendingPuzzleReply)queuePuzzleReply();return true;
+ }catch{restoringSession=false;return false;}
+}
+function readStats(){try{const v=JSON.parse(localStorage.getItem(STATS_KEY)||'{}');return {chess:v.chess||0,checkers:v.checkers||0,solitaire:v.solitaire||0,puzzles:Array.isArray(v.puzzles)?v.puzzles:[]};}catch{return {chess:0,checkers:0,solitaire:0,puzzles:[]};}}
+function writeStats(data){try{localStorage.setItem(STATS_KEY,JSON.stringify(data));}catch{}}
+function recordWin(game){if(state.credited)return;state.credited=true;const stats=readStats();if(game==='chess')stats.chess++;else if(game==='solitaire')stats.solitaire++;else stats.checkers++;writeStats(stats);}
+function recordPuzzle(){const stats=readStats(),id=state.puzzleLevel+':'+state.puzzleIndex;if(!stats.puzzles.includes(id)){stats.puzzles.push(id);writeStats(stats);}}
+function showStats(){const a=readStats(),won=a.chess+a.checkers+a.solitaire;const medals=[[a.chess>0,'Первая победа в шахматах'],[a.checkers>0,'Первая победа в шашках'],[a.solitaire>0,'Первый собранный пасьянс'],[a.puzzles.length>0,'Первая решённая задача'],[a.puzzles.length>=5,'Пять решённых задач'],[won>=10,'Десять побед']];$('#stats-content').innerHTML='<div class="stats-grid">'+[[a.chess,'Побед в шахматах'],[a.checkers,'Побед в шашках'],[a.solitaire,'Собрано пасьянсов'],[a.puzzles.length,'Решено задач']].map(([n,label])=>'<div class="stat-item"><strong>'+n+'</strong><span>'+label+'</span></div>').join('')+'</div><div class="label">ДОСТИЖЕНИЯ</div><ul class="achievement-list">'+medals.map(([earned,label])=>'<li class="'+(earned?'earned':'')+'">'+(earned?'✦':'○')+' '+label+'</li>').join('')+'</ul>';}
+$('#stats-button').addEventListener('click',()=>{showStats();$('#stats-dialog').showModal();});$('#stats-close').addEventListener('click',()=>$('#stats-dialog').close());$('#stats-reset').addEventListener('click',()=>{if(confirm('Удалить всю статистику и достижения на этом устройстве?')){writeStats({chess:0,checkers:0,solitaire:0,puzzles:[]});showStats();}});
+const AudioEngine=window.AudioContext||window.webkitAudioContext;let soundsOn=!!AudioEngine&&getPreference('hod-sound','off')==='on',audioContext=null;
+function updateSound(){$('#sound-toggle').disabled=!AudioEngine;$('#sound-toggle').setAttribute('aria-checked',String(soundsOn));$('#sound-desc').textContent=AudioEngine?'Короткие звуки игры':'Звуки не поддерживаются браузером';}
+function playGameSound(){if(!soundsOn||!AudioEngine)return;try{audioContext??=new AudioEngine();if(audioContext.state==='suspended')audioContext.resume().catch(()=>{});const oscillator=audioContext.createOscillator(),gain=audioContext.createGain(),t=audioContext.currentTime;oscillator.type='sine';oscillator.frequency.setValueAtTime(480,t);oscillator.frequency.exponentialRampToValueAtTime(270,t+.075);gain.gain.setValueAtTime(.045,t);gain.gain.exponentialRampToValueAtTime(.001,t+.1);oscillator.connect(gain);gain.connect(audioContext.destination);oscillator.start(t);oscillator.stop(t+.11);}catch{}}
+$('#sound-toggle').addEventListener('click',()=>{soundsOn=!soundsOn;savePreference('hod-sound',soundsOn?'on':'off');updateSound();if(soundsOn)playGameSound();});updateSound();
+if(!restoreSession())restart();

@@ -34,3 +34,16 @@ export function move(game,from,to){
  return true;
 }
 export const won = game => game.foundation.every(pile=>pile.length===13);
+// Returns one legal immediate move, prioritising foundations and revealing hidden cards.
+export function findHint(game){
+ const sources=[];if(game.waste.length)sources.push({type:'waste'});
+ game.tableau.forEach((pile,column)=>pile.forEach((card,index)=>{if(card.up)sources.push({type:'tableau',column,index});}));
+ game.foundation.forEach((pile,column)=>{if(pile.length)sources.push({type:'foundation',column});});
+ const candidates=[];
+ for(const from of sources){const pile=from.type==='waste'?game.waste:from.type==='foundation'?game.foundation[from.column]:game.tableau[from.column];const card=pile[from.type==='tableau'?from.index:pile.length-1];
+  for(let column=0;column<4;column++){const to={type:'foundation',column};if(move(clone(game),from,to))candidates.push({from,to,card,score:100});}
+  for(let column=0;column<7;column++){const to={type:'tableau',column};if(move(clone(game),from,to)){const reveals=from.type==='tableau'&&from.index>0&&!pile[from.index-1].up;candidates.push({from,to,card,score:reveals?90:from.type==='foundation'?5:30});}}
+ }
+ if(candidates.length)return candidates.sort((a,b)=>b.score-a.score)[0];
+ if(game.stock.length||game.waste.length)return {draw:true};return null;
+}
