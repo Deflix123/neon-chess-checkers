@@ -46,26 +46,62 @@ function updateLabels(){
   document.querySelectorAll('#palette button').forEach(b=>b.classList.toggle('active',b.dataset.value===state.palette));
   $('#piece-style').value=state.style; palette();
 }
+// Motion is visual only: rules and state are committed before animation starts.
+let pendingBoardMotions=[],pendingSolMotion='',runningMotions=new Set();
+const reducedMotion=()=>typeof matchMedia==='function'&&matchMedia('(prefers-reduced-motion: reduce)').matches;
+function stopMotions(){for(const animation of runningMotions)animation.cancel();runningMotions.clear();pendingBoardMotions=[];pendingSolMotion='';}
+function playMotion(element,keyframes,duration){
+ if(reducedMotion()||typeof element.animate!=='function')return;
+ const oldZ=element.style.zIndex;element.style.zIndex='8';
+ const animation=element.animate(keyframes,{duration,easing:'ease-in-out'});runningMotions.add(animation);
+ const cleanup=()=>{element.style.zIndex=oldZ;runningMotions.delete(animation);};animation.finished.then(cleanup,cleanup);
+}
+const boardCoord=square=>[8-Number(square[1]),files.indexOf(square[0])];
+function queueBoardMotion(from,path,returnToStart=false){pendingBoardMotions.push({from:[...from],path:path.map(square=>[...square]),returnToStart});}
+function queueChessMotion(move){
+ const from=boardCoord(move.from),to=boardCoord(move.to);queueBoardMotion(from,[to]);
+ if(move.piece==='k'&&Math.abs(to[1]-from[1])===2){const kingside=to[1]>from[1];queueBoardMotion([from[0],kingside?7:0],[[from[0],kingside?5:3]]);}
+}
+function captureBoardRects(){const rects=new Map();for(const square of boardEl.querySelectorAll('.square'))rects.set(square.dataset.pos,square.getBoundingClientRect());return rects;}
+function runBoardMotions(oldRects){
+ const motions=pendingBoardMotions;pendingBoardMotions=[];
+ for(const motion of motions){
+  const end=motion.returnToStart?motion.from:motion.path.at(-1);const target=boardEl.querySelector('[data-pos="'+pos(...end)+'"]');const piece=target?.querySelector('.piece, .checker');const finalRect=target?.getBoundingClientRect();
+  if(!piece||!finalRect)continue;
+  const frames=[motion.from,...motion.path,...(motion.returnToStart?[motion.from]:[])].map(square=>oldRects.get(pos(...square))).filter(Boolean).map(rect=>({transform:`translate(${rect.left-finalRect.left}px, ${rect.top-finalRect.top}px)`}));
+  if(frames.length>1)playMotion(piece,frames,Math.min(1250,340+Math.max(0,frames.length-2)*240));
+ }
+}
+function captureCardRects(){const cards=new Map();for(const card of $('#solitaire').querySelectorAll('[data-card-id]'))cards.set(card.dataset.cardId,{rect:card.getBoundingClientRect(),back:card.classList.contains('card-back')});const waste=$('#solitaire .sol-top')?.children[1];return {cards,waste:waste?.getBoundingClientRect()};}
+function runCardMotions(before,kind){
+ const root=$('#solitaire');for(const card of root.querySelectorAll('[data-card-id]')){
+  const old=before.cards.get(card.dataset.cardId),rect=card.getBoundingClientRect();let origin=old?.rect;
+  if(!origin&&kind==='recycle'&&card===root.querySelector('.sol-top > :first-child'))origin=before.waste;
+  if(!origin)continue;const dx=origin.left-rect.left,dy=origin.top-rect.top,flipped=old&&old.back!==card.classList.contains('card-back');
+  if(Math.abs(dx)>1||Math.abs(dy)>1)playMotion(card,[{transform:`translate(${dx}px, ${dy}px)`},{transform:'translate(0, 0)'}],340);
+  else if(flipped)playMotion(card,[{transform:'scaleX(.1)',opacity:.7},{transform:'scaleX(1)',opacity:1}],260);
+ }
+}
 const suitSymbol={c:'♣',d:'♦',h:'♥',s:'♠'};
 const suitName={c:'треф',d:'бубен',h:'червей',s:'пик'};
 const cardName=card=>({1:'Туз',11:'Валет',12:'Дама',13:'Король'}[card.rank]||String(card.rank))+' '+suitName[card.suit];
 const rankName=card=>({1:'A',11:'J',12:'Q',13:'K'}[card.rank]||String(card.rank));
-function cardButton(card,label){const b=document.createElement('button');b.type='button';b.className='playing-card'+(card.up?(card.suit==='h'||card.suit==='d'?' red-card':''):' card-back');b.setAttribute('aria-label',card.up?cardName(card)+(label?' · '+label:''):'Закрытая карта');if(card.up){b.textContent=rankName(card)+suitSymbol[card.suit];b.dataset.suit=suitSymbol[card.suit];}return b;}
+function cardButton(card,label){const b=document.createElement('button');b.type='button';if(card.suit&&card.rank)b.dataset.cardId=card.suit+card.rank;b.className='playing-card'+(card.up?(card.suit==='h'||card.suit==='d'?' red-card':''):' card-back');b.setAttribute('aria-label',card.up?cardName(card)+(label?' · '+label:''):'Закрытая карта');if(card.up){b.textContent=rankName(card)+suitSymbol[card.suit];b.dataset.suit=suitSymbol[card.suit];}return b;}
 function slot(label,text){const b=document.createElement('button');b.type='button';b.className='sol-slot';b.setAttribute('aria-label',label);b.title=label;b.textContent=text||'';return b;}
 function attemptSolMove(to){
  if(!state.solSelected||state.over)return false;
  rememberUndo();const success=solMove(state.solitaire,state.solSelected,to);
  if(!success){state.undos.pop();setStatus('Такой ход невозможен','Проверь масть, цвет и достоинство карт.');render();return false;}
- state.solSelected=null;if(solWon(state.solitaire)){state.over=true;setStatus('Пасьянс собран!','Все четыре масти на своих местах.');}else setStatus('Отличный ход','Продолжай собирать карты по мастям.');render();return true;
+ pendingSolMotion='move';state.solSelected=null;if(solWon(state.solitaire)){state.over=true;setStatus('Пасьянс собран!','Все четыре масти на своих местах.');}else setStatus('Отличный ход','Продолжай собирать карты по мастям.');render();return true;
 }
 function selectSol(source){state.solSelected=source;setStatus('Карта выбрана','Теперь нажми на стопку назначения.');render();}
 function renderSolitaire(){
  const root=$('#solitaire'),game=state.solitaire;root.innerHTML='';
  const label=document.createElement('p');label.className='sol-label';label.textContent='КОЛОДА · ОТКРЫТАЯ КАРТА                    ДОМА ПО МАСТЯМ';root.appendChild(label);
  const top=document.createElement('div');top.className='sol-top';
- const stock=game.stock.length?cardButton({up:false},''):slot('Перевернуть колоду','↻');stock.setAttribute('aria-label',game.stock.length?'Взять карту из колоды, осталось '+game.stock.length:'Перевернуть колоду');
+ const stock=game.stock.length?cardButton(game.stock.at(-1),''):slot('Перевернуть колоду','↻');stock.setAttribute('aria-label',game.stock.length?'Взять карту из колоды, осталось '+game.stock.length:'Перевернуть колоду');
  if(game.stock.length){const count=document.createElement('span');count.className='sol-stock-count';count.textContent=game.stock.length;stock.appendChild(count);}
- stock.addEventListener('click',()=>{if(state.over)return;rememberUndo();if(!solDraw(game)){state.undos.pop();setStatus('Колода пуста','Карт для переворота больше нет.');}else setStatus('Карта открыта','Выбери карту и стопку назначения.');state.solSelected=null;render();});top.appendChild(stock);
+ stock.addEventListener('click',()=>{if(state.over)return;rememberUndo();const action=game.stock.length?'draw':'recycle';if(!solDraw(game)){state.undos.pop();setStatus('Колода пуста','Карт для переворота больше нет.');}else {pendingSolMotion=action;setStatus('Карта открыта','Выбери карту и стопку назначения.');}state.solSelected=null;render();});top.appendChild(stock);
  const waste=game.waste.at(-1);const wasteEl=waste?cardButton(waste,'открытая карта'):slot('Открытая карта пуста','');if(state.solSelected?.type==='waste')wasteEl.classList.add('selected-card');wasteEl.addEventListener('click',()=>{if(!state.over&&waste)selectSol({type:'waste'});});top.appendChild(wasteEl);
  const spacer=document.createElement('div');top.appendChild(spacer);
  game.foundation.forEach((pile,column)=>{const card=pile.at(-1),button=card?cardButton(card,'дом '+suitName[SUITS[column]]):slot('Дом '+suitName[SUITS[column]],suitSymbol[SUITS[column]]);if(state.solSelected?.type==='foundation'&&state.solSelected.column===column)button.classList.add('selected-card');button.addEventListener('click',()=>{if(state.over)return;if(state.solSelected){if(state.solSelected.type==='foundation'&&state.solSelected.column===column){state.solSelected=null;render();}else attemptSolMove({type:'foundation',column});}else if(card)selectSol({type:'foundation',column});});top.appendChild(button);});root.appendChild(top);
@@ -78,11 +114,12 @@ function getLegalSquares(){
 }
 function render(){
  const solitaire=state.game==='solitaire';$('#chess-board-shell').hidden=solitaire;$('#solitaire').hidden=!solitaire;
- if(solitaire){renderSolitaire();$('#turn-indicator').style.visibility=state.over?'hidden':'visible';$('#undo').disabled=state.undos.length===0;return;}
+ if(solitaire){const motion=pendingSolMotion;const before=motion?captureCardRects():null;pendingSolMotion='';renderSolitaire();if(before)runCardMotions(before,motion);$('#turn-indicator').style.visibility=state.over?'hidden':'visible';$('#undo').disabled=state.undos.length===0;return;}
+ const oldRects=pendingBoardMotions.length?captureBoardRects():null;
  boardEl.innerHTML=''; const legal=getLegalSquares();const reversed=state.human==='b';
  for(let vr=0;vr<8;vr++) for(let vc=0;vc<8;vc++){
    const r=reversed?7-vr:vr,c=reversed?7-vc:vc;let p=isChess()?state.chess.get(pos(r,c)):state.checkers[r][c];
-   const cell=document.createElement('button');cell.type='button';cell.setAttribute('role','gridcell');cell.className='square '+((r+c)%2?'dark':'light');
+   const cell=document.createElement('button');cell.type='button';cell.setAttribute('role','gridcell');cell.className='square '+((r+c)%2?'dark':'light');cell.dataset.pos=pos(r,c);
    if(same(state.selected,[r,c]))cell.classList.add('selected');
    if(state.last.some(x=>same(x,[r,c])))cell.classList.add('last');
    if(state.taken.some(x=>same(x,[r,c])))cell.classList.add('captured-piece');
@@ -93,11 +130,12 @@ function render(){
    if(vr===7){const el=document.createElement('span');el.className='coord file';el.textContent=files[c];cell.appendChild(el)}
    cell.addEventListener('click',()=>onSquare(r,c));boardEl.appendChild(cell);
  }
+ if(oldRects)runBoardMotions(oldRects);
  $('#turn-indicator').style.visibility=(!state.busy&&!state.over)?'visible':'hidden';
  $('#undo').disabled=state.undos.length===0;
 }
 function restart(){
- state.serial++;state.undos=[];state.solSelected=null;state.solitaire=state.game==='solitaire'?newSolitaire():null;state.chess=state.game==='puzzle'?new Chess(puzzles[state.puzzleIndex]):new Chess();if(state.game==='puzzle')state.human=state.chess.turn();state.checkers=initialBoard();state.turn='w';state.selected=null;state.paths=null;state.stepIndex=0;state.taken=[];state.last=[];state.busy=false;state.over=false;state.quiet=0;state.positions=new Map();
+ stopMotions();state.serial++;state.undos=[];state.solSelected=null;state.solitaire=state.game==='solitaire'?newSolitaire():null;state.chess=state.game==='puzzle'?new Chess(puzzles[state.puzzleIndex]):new Chess();if(state.game==='puzzle')state.human=state.chess.turn();state.checkers=initialBoard();state.turn='w';state.selected=null;state.paths=null;state.stepIndex=0;state.taken=[];state.last=[];state.busy=false;state.over=false;state.quiet=0;state.positions=new Map();
  state.positions.set(checkersKey(),'1'); updateLabels();
  if(state.game==='solitaire')setStatus('Собери пасьянс','Нажми на колоду или выбери карту и стопку.');
  else if(state.game==='puzzle')setStatus('Мат в один ход','Ход '+(state.human==='w'?'белых':'чёрных')+'. Найди решение.');
@@ -109,13 +147,13 @@ function onSquare(r,c){
  if(isChess()){
    const p=state.chess.get(pos(r,c));
    if(state.selected){const move=state.chess.moves({square:pos(...state.selected),verbose:true}).find(m=>m.to===pos(r,c));
-     if(move){const from=state.selected;rememberUndo();state.chess.move({from:pos(...from),to:pos(r,c),promotion:'q'});state.last=[from,[r,c]];state.selected=null;if(state.game==='puzzle'){if(state.chess.isCheckmate()){state.over=true;setStatus('Верно, мат!','Задача решена. Переходи к следующей.');}else{state.chess.undo();state.undos.pop();state.last=[];setStatus('Пока не мат','Попробуй другой ход — позиция восстановлена.');}render();}else afterHuman();return;}}
+     if(move){const from=state.selected;rememberUndo();queueChessMotion(move);state.chess.move({from:pos(...from),to:pos(r,c),promotion:'q'});state.last=[from,[r,c]];state.selected=null;if(state.game==='puzzle'){if(state.chess.isCheckmate()){state.over=true;setStatus('Верно, мат!','Задача решена. Переходи к следующей.');}else{state.chess.undo();state.undos.pop();pendingBoardMotions=[];queueBoardMotion(from,[[r,c]],true);state.last=[];setStatus('Пока не мат','Попробуй другой ход — позиция восстановлена.');}render();}else afterHuman();return;}}
    state.selected=p&&p.color===state.human?[r,c]:null;render();return;
  }
  const p=state.checkers[r][c];
  if(state.selected && state.paths){
    const matching=state.paths.filter(path=>path.steps[state.stepIndex].r===r&&path.steps[state.stepIndex].c===c);
-   if(matching.length){const step=matching[0].steps[state.stepIndex];if(state.stepIndex===0)rememberUndo();state.checkers=applyStep(state.checkers,state.selected,step,variant()!=='russian');if(step.capture&&variant()==='russian')state.taken.push(step.capture);state.last=[state.selected,[r,c]];state.selected=[r,c];state.paths=matching;state.stepIndex++;
+   if(matching.length){const step=matching[0].steps[state.stepIndex];if(state.stepIndex===0)rememberUndo();const currentUndo=state.undos.at(-1);if(state.stepIndex===0)currentUndo.checkerMotions.push({from:[...state.selected],path:[[r,c]]});else currentUndo.checkerMotions.at(-1).path.push([r,c]);queueBoardMotion(state.selected,[[r,c]]);state.checkers=applyStep(state.checkers,state.selected,step,variant()!=='russian');if(step.capture&&variant()==='russian')state.taken.push(step.capture);state.last=[state.selected,[r,c]];state.selected=[r,c];state.paths=matching;state.stepIndex++;
      if(matching[0].steps.length>state.stepIndex){setStatus('Продолжай взятие','Этой шашкой нужно побить дальше.');render();return;}
      const captured=matching[0].steps.some(s=>s.capture);if(variant()==='russian')for(const [tr,tc] of state.taken)state.checkers[tr][tc]=null;finishCheckersTurn(captured);afterHuman();return;
    }
@@ -129,11 +167,22 @@ function onSquare(r,c){
 // Each snapshot is the position before a human move; undo also takes back the bot reply.
 function rememberUndo(){
  state.undos.push({moves:isChess()&&state.game!=='puzzle'?state.chess.history({verbose:true}).map(m=>({from:m.from,to:m.to,promotion:m.promotion})):null,
-  solitaire:state.game==='solitaire'?solClone(state.solitaire):null,checkers:copyBoard(state.checkers),turn:state.turn,quiet:state.quiet,positions:new Map(state.positions),last:state.last.map(sq=>[...sq])});
+  solitaire:state.game==='solitaire'?solClone(state.solitaire):null,checkers:copyBoard(state.checkers),checkerMotions:[],turn:state.turn,quiet:state.quiet,positions:new Map(state.positions),last:state.last.map(sq=>[...sq])});
 }
 function undoMove(){
  if(!state.undos.length)return;
- const previous=state.undos.pop();state.serial++;state.busy=false;state.over=false;
+ const previous=state.undos.pop();stopMotions();if(state.game==='solitaire')pendingSolMotion='undo';
+ if(state.game==='puzzle'&&state.last.length===2)queueBoardMotion(state.last[1],[state.last[0]]);
+ if(state.game==='chess')for(const move of state.chess.history({verbose:true}).slice(previous.moves.length)){
+  const actual=state.chess.get(move.to);if(!actual||actual.color!==move.color||actual.type!==(move.promotion||move.piece))continue;
+  const from=boardCoord(move.from),to=boardCoord(move.to);queueBoardMotion(to,[from]);
+  if(move.piece==='k'&&Math.abs(to[1]-from[1])===2){const side=to[1]>from[1];queueBoardMotion([from[0],side?5:3],[[from[0],side?7:0]]);}
+ }
+ if(state.game==='checkers'||state.game==='russian')for(const motion of previous.checkerMotions){
+  const end=motion.path.at(-1),current=state.checkers[end[0]][end[1]],original=previous.checkers[motion.from[0]][motion.from[1]];
+  if(current&&original&&current.color===original.color)queueBoardMotion(end,[...motion.path.slice(0,-1).reverse(),motion.from]);
+ }
+ state.serial++;state.busy=false;state.over=false;
  if(state.game==='solitaire'){state.solitaire=solClone(previous.solitaire);state.solSelected=null;}
  else if(state.game==='puzzle')state.chess=new Chess(puzzles[state.puzzleIndex]);
  else if(state.game==='chess'){state.chess=new Chess();for(const move of previous.moves)state.chess.move(move);}
@@ -166,13 +215,13 @@ function queueBot(){
  state.busy=true;state.selected=null;setStatus('Бот думает','Секунду, соперник выбирает ход…');render();const serial=state.serial;
  setTimeout(()=>{if(serial!==state.serial)return;
    if(state.game==='chess'){
-     const move=chessBot();if(move){state.chess.move(move);state.last=[[8-Number(move.from[1]),files.indexOf(move.from[0])],[8-Number(move.to[1]),files.indexOf(move.to[0])]];}
+     const move=chessBot();if(move){queueChessMotion(move);state.chess.move(move);state.last=[[8-Number(move.from[1]),files.indexOf(move.from[0])],[8-Number(move.to[1]),files.indexOf(move.to[0])]];}
    } else {
-     const move=checkersBot();if(move){state.checkers=applyTurn(state.checkers,move,variant());const step=move.steps[move.steps.length-1];state.last=[move.from,[step.r,step.c]];finishCheckersTurn(move.steps.some(s=>s.capture));}
+     const move=checkersBot();if(move){const path=move.steps.map(step=>[step.r,step.c]);if(state.undos.length)state.undos.at(-1).checkerMotions.push({from:[...move.from],path});queueBoardMotion(move.from,path);state.checkers=applyTurn(state.checkers,move,variant());const step=move.steps[move.steps.length-1];state.last=[move.from,[step.r,step.c]];finishCheckersTurn(move.steps.some(s=>s.capture));}
    }
    state.busy=false;const res=result();if(res){endGame(res);return;}
    const check=state.game==='chess'&&state.chess.isCheck();setStatus(check?'Шах! Твой ход':'Твой ход',check?'Твой король под атакой. Защити его.':state.game==='chess'?'Выбери фигуру и клетку для хода.':'Выбери шашку и подсвеченную клетку.');render();
- },180);
+ },430);
 }
 const pieceValue={p:100,n:320,b:330,r:500,q:900,k:0};
 function chessEval(ch,bot){if(ch.isCheckmate())return ch.turn()===bot?-100000:100000;if(ch.isDraw())return 0;let score=0;for(let r=0;r<8;r++)for(let c=0;c<8;c++){const p=ch.get(pos(r,c));if(p){const center=3.5-(Math.abs(3.5-r)+Math.abs(3.5-c))/2;const advance=p.color==='w'?6-r:r-1;const val=pieceValue[p.type]+(p.type==='p'?advance*5:0)+(p.type==='n'||p.type==='b'?center*6:0);score+=(p.color===bot?1:-1)*val;}}return score;}
